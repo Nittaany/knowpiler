@@ -24,6 +24,7 @@ from knowpiler.core import manifest as mf
 from knowpiler.core.doctor import print_report, run_all
 from knowpiler.core.status import get_status
 from knowpiler.core.utils import clean_path
+from knowpiler.cli.wizard import InquirerPrompter, run_wizard
 
 app = typer.Typer(help="knowpiler -- knowledge compiler for engineers.")
 console = Console()
@@ -246,25 +247,67 @@ def _finish(manifest: mf.Manifest, res: mf.Result) -> None:
 
 @app.command()
 def init(
-    name: str = typer.Argument(..., help="Project name, e.g. 'Semantic Web - guide allocation'"),
+    name: Optional[str] = typer.Argument(None, help="Project name, e.g. 'Semantic Web - guide allocation'"),
+    wizard: bool = typer.Option(False, "--wizard", "-w", help="Launch the interactive collection wizard."),
+    folder: Optional[str] = typer.Option(None, "--folder", help="Folder to scan when running with --wizard."),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing project's manifest without asking."),
 ) -> None:
-    """Create an empty project and make it the active one."""
+    """Create a project and set it active (pass -w for the interactive wizard)."""
     c = cfg.load_config()
+    ui = InquirerPrompter(console)
+
+    if not name:
+        name = ui.text("Project name:").strip()
+        if not name:
+            console.print("[red]Project name cannot be empty.[/red]")
+            raise typer.Exit(code=1)
+        wizard = True
+
     path = mf.manifest_path_for(name, c.storage_root)
     if path.exists() and not force:
         if not typer.confirm(f"A project already exists at {path.parent}. Overwrite its manifest?", default=False):
             raise typer.Exit(code=1)
+
+    if wizard:
+        draft = run_wizard(name, c.storage_root, ui, folder=folder)
+        if draft is None:
+            console.print("[dim]Discarded; nothing saved.[/dim]")
+            return
+        draft.save()
+        c.active_project = name
+        cfg.save_config(c)
+        console.print(f"\n[green]✓[/green] Project saved and set active: {escape(name)}")
+        status(project=name)
+        return
+
     mf.init_manifest(name, c.storage_root, save=True)
     c.active_project = name
     cfg.save_config(c)
     console.print(f"[green]✓[/green] Project created and set active: {escape(name)}")
-    console.print("[dim]Next: knowpiler add input <folder>   (then: knowpiler status)[/dim]")
+    console.print("[dim]Next: knowpiler add input <folder>   (or: knowpiler wizard)[/dim]")
+
+
+@app.command("wizard")
+def wizard_cmd(
+    project: ProjectOption = None,
+    folder: Optional[str] = typer.Option(None, "--folder", help="Optional folder to scan for suggestions."),
+) -> None:
+    """Open the interactive collection wizard on an existing project."""
+    c = cfg.load_config()
+    manifest = _load(project)
+    ui = InquirerPrompter(console)
+    draft = run_wizard(manifest.project, c.storage_root, ui, folder=folder, existing=manifest)
+    if draft is None:
+        console.print("[dim]No changes saved.[/dim]")
+        return
+    draft.save()
+    console.print(f"\n[green]✓[/green] Updated manifest for: {escape(draft.project)}")
+    status(project=draft.project)
+
 
 
 add_app = typer.Typer(help="Add an input folder or an evidence file to a project.")
 app.add_typer(add_app, name="add")
-
 
 @add_app.command("input")
 def add_input_cmd(
