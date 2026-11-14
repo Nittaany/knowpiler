@@ -12,12 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal, Optional, Tuple
 
+from knowpiler.core.convert import CONVERTIBLE_EXTENSIONS
 from knowpiler.core.manifest import ROLES, Manifest, compute_file_fingerprint
-
-# Placeholder until `normalize` / convert.py owns the real list. "" = bare README.
-CONVERTIBLE_EXTENSIONS = frozenset(
-    {"", ".md", ".txt", ".rst", ".adoc", ".org", ".pdf", ".docx", ".pptx"}
-)
 
 
 @dataclass(frozen=True)

@@ -857,3 +857,34 @@ event protocol → Textual Shell v0 → `normalize`.
 - **Next:**
   1. Manual smoke test of `doctor`, `config show`, `init`, `status` (not yet reported).
   2. Step 3b-2: the guided wizard on top of the direct commands — folder drop, `suggest_from_folder`, container-split prompt (C14), a `ROLES`-driven action menu (C10), retry / save-as-other / skip recovery (C12), always a manual "add folder" path, and an in-memory draft saved once (C9).
+
+## Log 16 — Collection Step 3b: guided wizard, then fixes from the first real run (2026-11-14)
+
+- **Slice:** `cli/wizard.py` + `tests/test_wizard.py`; `commands.py` wiring (`init -w`, `init` with no name, `wizard`); post-run fixes in `core/discover.py` and a new `manifest.inputs_containing`.
+- **Evidence:** `70 passed` (`pytest -q`). Real-data checks, run programmatically: `~/Documents` gave 5 unmarked, unchecked subfolders, 3 top-level docs and 0 nested PDFs crawled; `LMS-pankaj` gave 2 codebases, both pre-checked. `test_cli_collection.py` gained 2 tests (`config show` shows the active project, and `init -w` plus `wizard` end to end). **Not yet done:** an interactive `knowpiler wizard` run in a real terminal (InquirerPy rendering, the ghost-line glitch, and the `max_height` setting).
+- **Changed:**
+  - `wizard.py`: `Prompter` interface with an `InquirerPrompter`, so flows are tested with scripted answers. `run_wizard` works on an in-memory draft and returns it or None. The caller saves once (C9). `existing=` edits a project and a discard leaves the original untouched. Ctrl+C asks keep or discard.
+  - `commands.py`: plain `init <name>` stays non-interactive. `init -w`, or `init` with no name, runs the wizard. `knowpiler wizard [-p]` edits an existing project. No `--empty` flag.
+  - Real-run fixes: the document scan is limited to detected codebases plus the dropped folder's own files. An unmarked folder offers its subfolders, then asks what each holds (code, docs, hardware, data or other). A manual folder with no markers asks the same. Discovered `.pdf`/`.docx` files ask for a role from `ROLES` filtered by file type, and `.pptx` auto-becomes a presentation. A file outside every input asks its scope when there are 2 or more inputs. The main menu is 6 items with documents in a submenu, and selects use `max_height="70%"`.
+- **Surprise:**
+  1. Scanning an unmarked `~/Documents` listed 19 unrelated PDFs and no folders. The document pass crawled 3 levels while the folder pass returned nothing.
+  2. Discovery hard-coded `.pdf` as `report`, so unrelated documents were saved with a guessed role.
+  3. `~/Documents` was added as a `code` input, which would reach graphify unless `normalize` respects `kind`.
+  4. Ghost `? What next?` lines appeared once. Cause unconfirmed (menu taller than the terminal is the guess).
+  5. Unit tests with scripted prompts passed while real use still showed all four UX gaps, so the real terminal remains the final check.
+- **Decisions:**
+  - **C16:** a folder without codebase markers is never assumed to be code, so its kind is asked.
+  - **C17:** documents are looked for only where they plausibly belong, and unrelated subfolders are never crawled.
+  - **C18:** a role is asked unless exactly one non-`other` role fits the file type.
+  - **C19:** scope is asked only for a file outside every input when there are 2 or more inputs, and core auto-scope is otherwise untouched.
+  - The "inside an input" rule lives once, in core `inputs_containing`.
+- **Known limits:**
+  - Unsaved wizard changes are lost silently if the terminal is closed (by C9). A "unsaved changes" marker is a possible improvement.
+  - The kind of an input can only be changed by remove and re-add.
+  - A scan of a personal folder still shows that folder's own top-level documents (unchecked).
+  - `normalize` must send only `kind == "code"` inputs to graphify and pygount, and `status` should later flag a code input with no markers.
+  - Stub commands still take `project: str` and are not on `-p`/active project.
+- **Next:**
+  1. Apply the fixes and run the real-terminal smoke test.
+  2. Step 4a: `convert.py` guard for empty or scanned documents, and one shared list of convertible extensions.
+  3. Step 4b: `normalize` slice 1 with `on_event` callbacks.
