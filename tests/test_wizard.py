@@ -115,7 +115,7 @@ def test_wrong_file_type_can_be_saved_as_other(tmp_path: Path) -> None:
     deck = tmp_path / "deck.pptx"
     deck.write_bytes(b"pptx")
     ui = FakePrompter(
-        ["Report", str(deck), "final_report", "role 'other'", "Save & finish"]
+        ["Add a document", "Report", str(deck), "final_report", "role 'other'", "Save & finish"]
     )
 
     draft = run_wizard("p", str(tmp_path / "store"), ui, folder="")
@@ -130,7 +130,7 @@ def test_wrong_file_type_retry_then_success(tmp_path: Path) -> None:
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     ui = FakePrompter(
-        ["Report", str(deck), "final_report", "Try another", str(pdf), "Save & finish"]
+        ["Add a document", "Report", str(deck), "final_report", "Try another", str(pdf), "Save & finish"]
     )
 
     draft = run_wizard("p", str(tmp_path / "store"), ui, folder="")
@@ -144,8 +144,8 @@ def test_parent_then_child_offers_replace(tmp_path: Path) -> None:
     child.mkdir(parents=True)
     ui = FakePrompter(
         [
-            "Add a folder", str(parent),
-            "Add a folder", str(child), "Replace",
+            "Add a codebase", str(parent), "code",
+            "Add a codebase", str(child), "code", "Replace",
             "Save & finish",
         ]
     )
@@ -159,8 +159,8 @@ def test_removing_input_with_scoped_evidence_asks_then_cascades(tmp_path: Path) 
     fe = _repo(tmp_path, "frontend")
     ui = FakePrompter(
         [
-            "Add a folder", str(fe),
-            "README", str(fe / "README.md"),
+            "Add a codebase", str(fe),
+            "Add a document", "README", str(fe / "README.md"),
             "Review", "in-1", True,
             "Save & finish", True,  # empty project: confirm saving it
         ]
@@ -199,12 +199,12 @@ def test_wizard_edits_existing_manifest_and_discard_leaves_original_intact(tmp_p
     mf.add_input(m, fe)
 
     # Discarding edits on an existing manifest must not mutate the original
-    discard_ui = FakePrompter(["Add a folder", str(be), "Discard", True])
+    discard_ui = FakePrompter(["Add a codebase", str(be), "Discard", True])
     assert run_wizard("lms", str(tmp_path / "store"), discard_ui, existing=m) is None
     assert [i.label for i in m.inputs] == ["frontend"]
 
     # Saving edits on an existing manifest returns updated draft
-    save_ui = FakePrompter(["Add a folder", str(be), "Save & finish"])
+    save_ui = FakePrompter(["Add a codebase", str(be), "Save & finish"])
     updated = run_wizard("lms", str(tmp_path / "store"), save_ui, existing=m)
     assert updated is not None
     assert [i.label for i in updated.inputs] == ["frontend", "backend"]
@@ -212,8 +212,122 @@ def test_wizard_edits_existing_manifest_and_discard_leaves_original_intact(tmp_p
 
 def test_menu_scan_folder_works_mid_session(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "solo-app")
-    ui = FakePrompter(["Scan a folder", str(repo), None, None, "Save & finish"])
+    ui = FakePrompter(["Auto-detect", str(repo), None, None, "Save & finish"])
     draft = run_wizard("solo", str(tmp_path / "store"), ui, folder="")
     assert draft is not None
     assert [i.label for i in draft.inputs] == ["solo-app"]
     assert len(draft.evidence) == 1
+
+
+# ---- fixes from the first real-terminal run -------------------------------
+def test_unmarked_folder_offers_subfolders_then_asks_what_each_holds(tmp_path: Path) -> None:
+    docs = tmp_path / "Documents"
+    for d in ("Cline", "Personal"):
+        (docs / d).mkdir(parents=True)
+    ui = FakePrompter([["Cline"], "hardware", "Save & finish"])
+
+    draft = run_wizard("p", str(tmp_path / "store"), ui, folder=str(docs))
+
+    assert [(i.label, i.kind) for i in draft.inputs] == [("Cline", "hardware")]
+    assert ui.exhausted()
+
+
+def test_manual_folder_without_markers_asks_kind_but_marked_folder_does_not(tmp_path: Path) -> None:
+    plain = tmp_path / "pcb-design"
+    plain.mkdir()
+    app = _repo(tmp_path, "my-app")
+    ui = FakePrompter(
+        ["Add a codebase", str(plain), "hardware", "Add a codebase", str(app), "Save & finish"]
+    )
+
+    draft = run_wizard("p", str(tmp_path / "store"), ui, folder="")
+
+    assert {i.label: i.kind for i in draft.inputs} == {"pcb-design": "hardware", "my-app": "code"}
+    assert sum("no codebase markers" in m for m in ui.asked) == 1  # asked once, for pcb-design only
+
+
+def test_discovered_pdf_asks_role_but_pptx_is_a_presentation_without_asking(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "my-app")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "spec.pdf").write_bytes(b"%PDF")
+    (repo / "docs" / "deck.pptx").write_bytes(b"pptx")
+    ui = FakePrompter([None, ["README", "spec.pdf", "deck.pptx"], "Research", "Save & finish"])
+
+    draft = run_wizard("my-app", str(tmp_path / "store"), ui, folder=str(repo))
+
+    roles = {Path(e.path).name: e.role for e in draft.evidence}
+    assert roles == {"README.md": "readme", "spec.pdf": "research", "deck.pptx": "presentation"}
+    assert sum("What is" in m for m in ui.asked) == 1  # only the pdf was ambiguous
+    assert ui.exhausted()
+
+
+def test_external_file_asks_scope_only_when_several_inputs(tmp_path: Path) -> None:
+    fe = _repo(tmp_path, "frontend")
+    be = _repo(tmp_path, "backend")
+    ext = tmp_path / "report.pdf"
+    ext.write_bytes(b"%PDF")
+    ui = FakePrompter(
+        [
+            "Add a codebase", str(fe),
+            "Add a codebase", str(be),
+            "Add a document", "Report", str(ext), "final_report", "Only frontend",
+            "Save & finish",
+        ]
+    )
+
+    draft = run_wizard("p", str(tmp_path / "store"), ui, folder="")
+
+    assert [(Path(e.path).name, e.scope) for e in draft.evidence] == [("report.pdf", ["in-1"])]
+
+
+def test_external_file_can_apply_to_whole_project_and_single_input_never_asks(tmp_path: Path) -> None:
+    fe = _repo(tmp_path, "frontend")
+    ext = tmp_path / "report.pdf"
+    ext.write_bytes(b"%PDF")
+    one_input = FakePrompter(
+        ["Add a codebase", str(fe), "Add a document", "Report", str(ext), "final_report", "Save & finish"]
+    )
+    draft = run_wizard("p", str(tmp_path / "store1"), one_input, folder="")
+    assert draft.evidence[0].scope == []
+    assert not any("Which part" in m for m in one_input.asked)
+
+    be = _repo(tmp_path, "backend")
+    two_inputs = FakePrompter(
+        [
+            "Add a codebase", str(fe), "Add a codebase", str(be),
+            "Add a document", "Report", str(ext), "final_report", "Whole project",
+            "Save & finish",
+        ]
+    )
+    draft = run_wizard("p", str(tmp_path / "store2"), two_inputs, folder="")
+    assert draft.evidence[0].scope == []
+
+
+def test_readme_inside_an_input_never_asks_scope(tmp_path: Path) -> None:
+    fe = _repo(tmp_path, "frontend")
+    be = _repo(tmp_path, "backend")
+    ui = FakePrompter(
+        [
+            "Add a codebase", str(fe), "Add a codebase", str(be),
+            "Add a document", "README", str(be / "README.md"),
+            "Save & finish",
+        ]
+    )
+    draft = run_wizard("p", str(tmp_path / "store"), ui, folder="")
+    assert draft.evidence[0].scope == ["in-2"]
+    assert not any("Which part" in m for m in ui.asked)
+
+
+def test_main_menu_stays_short_and_documents_live_in_a_submenu(tmp_path: Path) -> None:
+    captured = {}
+
+    class Spy(FakePrompter):
+        def select(self, message, choices):
+            captured.setdefault(message, list(choices))
+            return super().select(message, choices)
+
+    ui = Spy(["Add a document", "Back", "Save & finish", True])
+    run_wizard("p", str(tmp_path / "store"), ui, folder="")
+
+    assert len(captured["What next?"]) <= 6
+    assert any("README" in c for c in captured["What kind of document?"])

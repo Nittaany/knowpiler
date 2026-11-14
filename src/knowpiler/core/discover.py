@@ -131,6 +131,14 @@ def _detect_markers(dir_path: Path) -> Tuple[List[str], int]:
     return reasons, symlinks
 
 
+def has_code_markers(path: Union[str, Path]) -> bool:
+    """True if the folder directly contains a recognised codebase marker."""
+    folder = Path(clean_path(str(path))).expanduser()
+    if not folder.is_dir():
+        return False
+    return bool(_detect_markers(folder)[0])
+
+
 def _find_root_readme(candidate_dir: Path) -> Optional[Path]:
     """Find a README file sitting directly at the root of `candidate_dir`."""
     readme_exts = ROLES["readme"].extensions
@@ -149,6 +157,63 @@ def _find_root_readme(candidate_dir: Path) -> Optional[Path]:
         ):
             return entry
     return None
+
+
+def _docs_under(
+    tree: Path, max_depth: int, seen: Set[Path]
+) -> Tuple[List["Suggestion"], int]:
+    """Documents under `tree` down to `max_depth`, plus the symlinks skipped on the way.
+
+    max_depth=0 means only the files sitting directly in `tree`.
+    """
+    found: List[Suggestion] = []
+    symlinks = 0
+    for dirpath, dirnames, filenames in os.walk(tree, topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        depth = len(cur.relative_to(tree).parts)
+        kept: List[str] = []
+        for d in sorted(dirnames, key=str.lower):
+            if (cur / d).is_symlink():
+                symlinks += 1
+                continue
+            if d not in SKIP_DIRS and not d.startswith("."):
+                kept.append(d)
+        dirnames[:] = kept if depth < max_depth else []
+
+        for fname in sorted(filenames, key=str.lower):
+            fpath = cur / fname
+            if fpath.is_symlink():
+                symlinks += 1
+                continue
+            ext = fpath.suffix.lower()
+            if ext not in DOC_EXTENSIONS_TO_ROLE:
+                continue
+            resolved = fpath.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            found.append(
+                Suggestion(
+                    kind="evidence",
+                    path=str(resolved),
+                    reason=f"found {ext} document",
+                    precheck=False,
+                    role=DOC_EXTENSIONS_TO_ROLE[ext],
+                )
+            )
+    return found, symlinks
+
+
+def _unmarked_subfolders(root: Path) -> List[Path]:
+    """Immediate subfolders of `root` (no hidden, noise, or symlinked ones)."""
+    try:
+        entries = sorted(root.iterdir(), key=lambda e: e.name.lower())
+    except OSError:
+        return []
+    return [
+        e for e in entries
+        if e.is_dir() and not e.is_symlink() and e.name not in SKIP_DIRS and not e.name.startswith(".")
+    ]
 
 
 def suggest_from_folder(
@@ -258,49 +323,53 @@ def suggest_from_folder(
                 )
             )
 
-    # Pass 2: Document discovery (PDF / DOCX / PPTX) + uniform symlink counting
+    # Pass 2: documents, looked for only where they plausibly belong to this project:
+    # inside the candidate codebases, and directly in the dropped folder. Unrelated
+    # unmarked subfolders are never crawled (an unmarked ~/Documents is not a project).
     doc_suggestions: List[Suggestion] = []
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
-        cur = Path(dirpath)
-        depth = len(cur.relative_to(root).parts)
-        kept: List[str] = []
-        for d in sorted(dirnames, key=str.lower):
-            if (cur / d).is_symlink():
-                skipped_symlinks += 1
-                continue
-            if d not in SKIP_DIRS and not d.startswith("."):
-                kept.append(d)
-        dirnames[:] = kept if depth < max_depth else []
-
-        for fname in sorted(filenames, key=str.lower):
-            fpath = cur / fname
-            if fpath.is_symlink():
-                skipped_symlinks += 1
-                continue
-            ext = fpath.suffix.lower()
-            if ext in DOC_EXTENSIONS_TO_ROLE:
-                resolved_doc = fpath.resolve()
-                if resolved_doc in seen_evidence_paths:
-                    continue
-                seen_evidence_paths.add(resolved_doc)
-                doc_suggestions.append(
-                    Suggestion(
-                        kind="evidence",
-                        path=str(resolved_doc),
-                        reason=f"found {ext} document",
-                        precheck=False,
-                        role=DOC_EXTENSIONS_TO_ROLE[ext],
-                    )
-                )
+    for cand_path, _, _ in capped_candidates:
+        found, syms = _docs_under(cand_path, max_depth, seen_evidence_paths)
+        doc_suggestions.extend(found)
+        skipped_symlinks += syms
+    if not root_reasons:  # when root is itself the candidate, it was scanned above
+        found, syms = _docs_under(root, 0, seen_evidence_paths)
+        doc_suggestions.extend(found)
+        skipped_symlinks += syms
 
     doc_truncated = max(0, len(doc_suggestions) - cap)
     doc_suggestions = doc_suggestions[:cap]
     truncated += doc_truncated
-    all_suggestions = input_suggestions + readme_suggestions + doc_suggestions
+
+    # No codebase markers anywhere: offer the immediate subfolders instead of nothing.
+    # They carry no kind_hint, so the caller must ask what they hold.
+    fallback_inputs: List[Suggestion] = []
+    fallback_total = 0
+    if not raw_candidates:
+        subfolders = _unmarked_subfolders(root)
+        fallback_total = len(subfolders)
+        truncated += max(0, fallback_total - cap)
+        fallback_inputs = [
+            Suggestion(
+                kind="input",
+                path=str(sub),
+                reason=f"subfolder of {root.name}",
+                precheck=False,
+                file_count=None,
+                kind_hint=None,
+            )
+            for sub in subfolders[:cap]
+        ]
+
+    all_suggestions = input_suggestions + fallback_inputs + readme_suggestions + doc_suggestions
 
     # Build note message (S2 + multi-match review hint)
     note: Optional[str] = None
-    if total_candidates > WORKSPACE_THRESHOLD and not allow_precheck:
+    if fallback_total:
+        note = (
+            f"No codebase markers found in '{root.name}'. Showing its {fallback_total} "
+            f"subfolder(s); pick the ones that belong to this project."
+        )
+    elif total_candidates > WORKSPACE_THRESHOLD and not allow_precheck:
         note = (
             f"This looks like a workspace with many codebases ({total_candidates} found); "
             f"none pre-selected — pick the folders for this project."

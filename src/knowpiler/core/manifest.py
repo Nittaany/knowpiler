@@ -413,6 +413,10 @@ def add_input(
     manifest.inputs.append(entry)
     return Result(ok=True, status="added", entry=entry)
 
+def inputs_containing(manifest: Manifest, path: Union[str, Path]) -> List[InputEntry]:
+    """Inputs whose folder contains `path`, compared by resolved path."""
+    resolved = Path(clean_path(str(path))).expanduser().resolve()
+    return [i for i in manifest.inputs if resolved.is_relative_to(Path(i.path).resolve())]
 
 def add_evidence(
     manifest: Manifest,
@@ -480,11 +484,7 @@ def add_evidence(
             return Result(ok=False, status="rejected", problems=(prob,), suggested_fixes=prob.suggested_fixes)
         resolved_scope = list(dict.fromkeys(scope))
     else:
-        resolved_scope = [
-            inp.id
-            for inp in manifest.inputs
-            if resolved.is_relative_to(Path(inp.path).resolve())
-        ]
+        resolved_scope = [inp.id for inp in inputs_containing(manifest, resolved)]
 
     # Duplicate check by resolved path (C3): same scope = no-op, new scope = extend scope
     for existing in manifest.evidence:

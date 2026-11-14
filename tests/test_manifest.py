@@ -253,3 +253,14 @@ def test_remove_entry_guards_orphan_evidence_and_supports_cascade(tmp_path: Path
     assert [i.id for i in m.inputs] == ["in-2"]
     assert [e.id for e in m.evidence] == ["ev-2"]
     assert m.evidence[0].scope == ["in-2"]
+
+def test_inputs_containing_uses_resolved_paths(tmp_path: Path) -> None:
+    fe = tmp_path / "frontend"
+    fe.mkdir()
+    (fe / "a.md").write_text("x", encoding="utf-8")
+    out = tmp_path / "out.pdf"
+    out.write_bytes(b"%PDF")
+    m = mf.init_manifest("p", str(tmp_path / "store"))
+    mf.add_input(m, fe)
+    assert [i.id for i in mf.inputs_containing(m, fe / "a.md")] == ["in-1"]
+    assert mf.inputs_containing(m, out) == []

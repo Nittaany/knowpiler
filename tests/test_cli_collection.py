@@ -1,10 +1,14 @@
-"""Step 3b-1 tests: direct collection commands over core, with active-project resolution (C11)."""
+"""Step 3b tests: direct collection commands and wizard CLI wiring over core (C11)."""
+from pathlib import Path
+
 import pytest
 from typer.testing import CliRunner
 
+from knowpiler.cli import commands
 from knowpiler.cli.commands import app
 from knowpiler.core import config as cfg
 from knowpiler.core import manifest as mf
+from test_wizard import FakePrompter
 
 
 @pytest.fixture
@@ -16,7 +20,7 @@ def cli(tmp_path, monkeypatch):
     return CliRunner()
 
 
-def _load(tmp_path):
+def _load(tmp_path: Path) -> mf.Manifest:
     return mf.load_manifest("lms", str(tmp_path / "store"))
 
 
@@ -67,4 +71,41 @@ def test_wrong_type_fails_then_save_as_other_succeeds(cli, tmp_path):
     r = cli.invoke(app, ["add", "evidence", str(slides), "--role", "report", "--save-as-other"])
     assert r.exit_code == 0
     assert _load(tmp_path).evidence[0].role == "other"
-    
+
+
+def test_config_show_displays_active_project(cli):
+    cli.invoke(app, ["init", "lms"])
+    r = cli.invoke(app, ["config", "show"])
+    assert r.exit_code == 0
+    assert "lms" in r.output
+
+
+def test_init_wizard_and_wizard_edit_end_to_end(cli, tmp_path, monkeypatch):
+    fe = tmp_path / "frontend"
+    be = tmp_path / "backend"
+    fe.mkdir()
+    be.mkdir()
+    (fe / "package.json").write_text("{}", encoding="utf-8")
+    (be / "package.json").write_text("{}", encoding="utf-8")
+    ext_pdf = tmp_path / "spec.pdf"
+    ext_pdf.write_bytes(b"%PDF-1.4")
+
+    # 1. `knowpiler init lms -w` scans fe, adds it, and saves
+    script_init = FakePrompter([None, "Save & finish"])
+    monkeypatch.setattr(commands, "InquirerPrompter", lambda *_: script_init)
+    r1 = cli.invoke(app, ["init", "lms", "-w", "--folder", str(fe)])
+    assert r1.exit_code == 0
+    assert [i.label for i in _load(tmp_path).inputs] == ["frontend"]
+
+    # 2. `knowpiler wizard` edits existing manifest: adds backend + external PDF scoped to backend
+    script_edit = FakePrompter([
+        "Add a codebase", str(be),
+        "Add a document", "Report", str(ext_pdf), "architecture_report", "Only backend",
+        "Save & finish",
+    ])
+    monkeypatch.setattr(commands, "InquirerPrompter", lambda *_: script_edit)
+    r2 = cli.invoke(app, ["wizard"])
+    assert r2.exit_code == 0
+    m = _load(tmp_path)
+    assert [i.label for i in m.inputs] == ["frontend", "backend"]
+    assert m.evidence[0].scope == ["in-2"]

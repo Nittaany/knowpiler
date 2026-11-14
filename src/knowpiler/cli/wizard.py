@@ -73,12 +73,14 @@ class InquirerPrompter:
         return inquirer.select(
             message=message,
             choices=[Choice(value=i, name=label) for i, label in enumerate(choices)],
+            max_height="70%",
         ).execute()
 
     def checkbox(self, message: str, choices: Sequence[Tuple[str, bool]]) -> List[int]:
         return inquirer.checkbox(
             message=message,
             choices=[Choice(value=i, name=label, enabled=on) for i, (label, on) in enumerate(choices)],
+            max_height="70%",
         ).execute()
 
     def path(self, message: str, *, directory: bool) -> str:
@@ -113,13 +115,59 @@ def _label_of(draft: mf.Manifest, input_id: Optional[str]) -> str:
     return input_id or "the existing input"
 
 
+KIND_LABELS = {
+    "code": "code  (source code without a package.json / pyproject.toml, e.g. plain scripts)",
+    "docs": "docs  (a folder of documents)",
+    "hardware": "hardware  (CAD, PCB, firmware, schematics)",
+    "data": "data  (datasets)",
+    "other": "other",
+}
+
+
+def _kind_for(ui: Prompter, path: str) -> str:
+    """A folder with codebase markers is code. Otherwise ask what it holds."""
+    folder = Path(clean_path(path)).expanduser()
+    if not folder.is_dir() or discover.has_code_markers(folder):
+        return "code"  # not a folder: let core report it; marked: obviously code
+    kinds = list(mf.SUGGESTED_KINDS)
+    pick = ui.select(
+        f"'{folder.name}' has no codebase markers (package.json, pyproject.toml, ...). What does it hold?",
+        [KIND_LABELS.get(k, k) for k in kinds],
+    )
+    return kinds[pick]
+
+
+def _ask_role(ui: Prompter, path: str, last_role: Optional[str]) -> str:
+    """Pick a role for a discovered document. Roles come from ROLES, filtered by file type."""
+    roles = [r for r in mf.ROLES if mf.check_evidence_path(r, path) is None]
+    specific = [r for r in roles if r != "other"]
+    if len(specific) == 1:
+        return specific[0]  # e.g. .pptx can only be a presentation: no need to ask
+    ordered = ([last_role] if last_role in roles else []) + [r for r in roles if r != last_role]
+    pick = ui.select(f"What is '{Path(path).name}'?", [mf.ROLES[r].label for r in ordered])
+    return ordered[pick]
+
+
+def _ask_scope(draft: mf.Manifest, ui: Prompter, path: str) -> Optional[List[str]]:
+    """Ask which input a file describes, only when it sits outside every input and
+    there are several. Returns None to let core infer the scope."""
+    if len(draft.inputs) < 2 or mf.inputs_containing(draft, path):
+        return None
+    options = ["Whole project (all inputs)"] + [f"Only {i.label}  ({i.id})" for i in draft.inputs]
+    pick = ui.select(f"Which part of the project does '{Path(path).name}' describe?", options)
+    return [] if pick == 0 else [draft.inputs[pick - 1].id]
+
+
 # ---------------------------------------------------------------------------
 # Adding with interactive recovery (C12, C13)
 # ---------------------------------------------------------------------------
-def _add_input(draft: mf.Manifest, ui: Prompter, path: str, kind: str = "code"):
-    """Add a folder input, offering replace / retry / skip when core rejects it."""
+def _add_input(draft: mf.Manifest, ui: Prompter, path: str, kind: Optional[str] = "code"):
+    """Add a folder input, offering replace / retry / skip when core rejects it.
+
+    kind=None asks what the folder holds when it has no codebase markers."""
     while True:
-        res = mf.add_input(draft, path, kind=kind)
+        chosen_kind = kind if kind is not None else _kind_for(ui, path)
+        res = mf.add_input(draft, path, kind=chosen_kind)
         if res.ok:
             _report(ui, res)
             return res.entry
@@ -135,7 +183,7 @@ def _add_input(draft: mf.Manifest, ui: Prompter, path: str, kind: str = "code"):
 
         action = options[ui.select("What now?", [label for _, label in options])][0]
         if action == "replace":
-            res = mf.add_input(draft, path, kind=kind, replace_id=prob.conflicting_id)
+            res = mf.add_input(draft, path, kind=chosen_kind, replace_id=prob.conflicting_id)
             if res.ok:
                 _report(ui, res)
                 return res.entry
@@ -153,8 +201,9 @@ def _add_evidence(
     draft: mf.Manifest, ui: Prompter, path: str, role: str, subtype: Optional[str] = None
 ):
     """Add an evidence file, offering save-as-other / retry / skip when core rejects it."""
+    scope = _ask_scope(draft, ui, path)
     while True:
-        res = mf.add_evidence(draft, path, role=role, subtype=subtype)
+        res = mf.add_evidence(draft, path, role=role, subtype=subtype, scope=scope)
         if res.ok:
             _report(ui, res)
             return res.entry
@@ -170,7 +219,7 @@ def _add_evidence(
 
         action = options[ui.select("What now?", [label for _, label in options])][0]
         if action == "other":
-            res = mf.add_evidence(draft, path, role="other")
+            res = mf.add_evidence(draft, path, role="other", scope=scope)
             if res.ok:
                 _report(ui, res)
                 return res.entry
@@ -180,6 +229,7 @@ def _add_evidence(
             path = ui.path("File path (Enter to cancel):", directory=False)
             if not path:
                 return None
+            scope = _ask_scope(draft, ui, path)
             continue
         return None
 
@@ -188,15 +238,28 @@ def _add_evidence(
 # Step 1: optional folder drop and suggestions (C1, C14)
 # ---------------------------------------------------------------------------
 def _choose_inputs(draft: mf.Manifest, ui: Prompter, folder: str, inputs) -> List[Path]:
-    if not inputs:
-        ui.say("No codebase markers found (package.json, pyproject.toml, ...). Add folders from the menu.", "dim")
+    marked = [s for s in inputs if s.kind_hint]       # folders with codebase markers
+    unmarked = [s for s in inputs if not s.kind_hint]  # plain subfolders (nothing recognised)
+
+    if not marked and unmarked:
+        labels = [(f"{Path(s.path).name}  ({s.reason})", False) for s in unmarked]
+        picked = ui.checkbox("Subfolders to add (Space toggles, Enter confirms):", labels)
+        roots: List[Path] = []
+        for i in picked:
+            entry = _add_input(draft, ui, unmarked[i].path, kind=None)  # asks what it holds
+            if entry:
+                roots.append(Path(entry.path))
+        return roots
+
+    if not marked:
+        ui.say("Nothing to suggest as a codebase here. Add folders from the menu.", "dim")
         return []
 
-    if len(inputs) > 1:
+    if len(marked) > 1:
         pick = ui.select(
-            f"Found {len(inputs)} folders with codebase markers. What should be analyzed?",
+            f"Found {len(marked)} folders with codebase markers. What should be analyzed?",
             [
-                f"Pick from the {len(inputs)} detected folders",
+                f"Pick from the {len(marked)} detected folders",
                 "Use the dropped folder itself as one codebase",
                 "Skip (add folders from the menu instead)",
             ],
@@ -208,12 +271,12 @@ def _choose_inputs(draft: mf.Manifest, ui: Prompter, folder: str, inputs) -> Lis
             return []
 
     labels = [
-        (f"{Path(s.path).name}  ({s.file_count} files · {s.reason})", s.precheck) for s in inputs
+        (f"{Path(s.path).name}  ({s.file_count} files · {s.reason})", s.precheck) for s in marked
     ]
     picked = ui.checkbox("Folders to analyze (Space toggles, Enter confirms):", labels)
-    roots: List[Path] = []
+    roots = []
     for i in picked:
-        entry = _add_input(draft, ui, inputs[i].path, kind=inputs[i].kind_hint or "code")
+        entry = _add_input(draft, ui, marked[i].path, kind=marked[i].kind_hint or "code")
         if entry:
             roots.append(Path(entry.path))
     return roots
@@ -241,11 +304,21 @@ def _choose_evidence(draft: mf.Manifest, ui: Prompter, folder: str, docs, roots:
         except ValueError:
             return p.name
 
-    labels = [(f"{rel(Path(s.path))}  ({s.role})", on) for s, on in candidates]
+    labels = []
+    for s, on in candidates:
+        kind_text = "readme" if s.role == "readme" else Path(s.path).suffix.lower()
+        labels.append((f"{rel(Path(s.path))}  ({kind_text})", on))
     picked = ui.checkbox("Documents found (Space toggles, Enter confirms):", labels)
+
+    last_role: Optional[str] = None
     for i in picked:
         s = candidates[i][0]
-        _add_evidence(draft, ui, s.path, s.role)
+        if s.role == "readme":
+            _add_evidence(draft, ui, s.path, "readme")
+        else:
+            # A .pdf/.docx could be a report, a paper, slides...: ask, don't guess.
+            last_role = _ask_role(ui, s.path, last_role)
+            _add_evidence(draft, ui, s.path, last_role)
 
 
 def _suggest_step(draft: mf.Manifest, ui: Prompter, folder: Optional[str]) -> None:
@@ -298,6 +371,15 @@ def _add_by_role(draft: mf.Manifest, ui: Prompter, role: str) -> None:
     _add_evidence(draft, ui, path, role, subtype=subtype)
 
 
+def _add_document(draft: mf.Manifest, ui: Prompter) -> None:
+    """Second-level menu, generated from ROLES (C10), so the main menu stays short."""
+    roles = list(mf.ROLES)
+    labels = [f"{mf.ROLES[r].label}  ({mf.ROLES[r].hint})" for r in roles] + ["Back"]
+    pick = ui.select("What kind of document?", labels)
+    if pick < len(roles):
+        _add_by_role(draft, ui, roles[pick])
+
+
 def _review_and_remove(draft: mf.Manifest, ui: Prompter) -> None:
     items = [(i.id, f"{i.id}  {i.label}  ({i.path})") for i in draft.inputs]
     items += [(e.id, f"{e.id}  {Path(e.path).name}  [{e.role}]") for e in draft.evidence]
@@ -323,12 +405,12 @@ def _menu_loop(draft: mf.Manifest, ui: Prompter) -> Optional[mf.Manifest]:
         ui.say(_summary(draft))
         actions: List[Tuple[str, str]] = [
             ("save", "Save & finish"),
-            ("scan", "+ Scan a folder for suggestions"),
-            ("input", "+ Add a folder to analyze"),
+            ("input", "+ Add a codebase / project folder"),
+            ("document", "+ Add a document  (report, paper, slides, notes, diagram, ...)"),
+            ("scan", "+ Auto-detect codebases and READMEs inside a folder"),
+            ("review", "Review or remove collected items"),
+            ("discard", "Discard & quit"),
         ]
-        for role, spec in mf.ROLES.items():
-            actions.append((f"role:{role}", f"+ Add {spec.label}  ({spec.hint})"))
-        actions += [("review", "Review or remove collected items"), ("discard", "Discard & quit")]
 
         action = actions[ui.select("What next?", [label for _, label in actions])][0]
         if action == "save":
@@ -342,13 +424,13 @@ def _menu_loop(draft: mf.Manifest, ui: Prompter) -> Optional[mf.Manifest]:
         elif action == "scan":
             _suggest_step(draft, ui, folder=None)
         elif action == "input":
-            path = ui.path("Folder to analyze (Enter to cancel):", directory=True)
+            path = ui.path("Codebase / project folder (Enter to cancel):", directory=True)
             if path:
-                _add_input(draft, ui, path)
+                _add_input(draft, ui, path, kind=None)
+        elif action == "document":
+            _add_document(draft, ui)
         elif action == "review":
             _review_and_remove(draft, ui)
-        elif action.startswith("role:"):
-            _add_by_role(draft, ui, action[len("role:"):])
 
 
 # ---------------------------------------------------------------------------

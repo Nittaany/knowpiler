@@ -139,3 +139,53 @@ def test_symlinks_are_skipped_and_counted_and_empty_folder_is_normal(tmp_path: P
     inputs = [s for s in res_sym.suggestions if s.kind == "input"]
     assert len(inputs) == 1
     assert res_sym.skipped_symlinks == 1
+
+def test_unmarked_folder_offers_subfolders_and_does_not_crawl_unrelated_pdfs(tmp_path: Path) -> None:
+    docs = tmp_path / "Documents"
+    for d in ("Cline", "Personal", "Academic Documents/sub", ".hidden", "node_modules"):
+        (docs / d).mkdir(parents=True)
+    (docs / "top.pdf").write_bytes(b"%PDF")
+    (docs / "Academic Documents" / "deg.pdf").write_bytes(b"%PDF")
+    (docs / "Academic Documents" / "sub" / "x.pdf").write_bytes(b"%PDF")
+
+    res = discover.suggest_from_folder(docs, project_name="lms-check")
+    inputs = [s for s in res.suggestions if s.kind == "input"]
+    evidence = [Path(s.path).name for s in res.suggestions if s.kind == "evidence"]
+
+    assert sorted(Path(s.path).name for s in inputs) == ["Academic Documents", "Cline", "Personal"]
+    assert all(s.precheck is False and s.kind_hint is None and s.file_count is None for s in inputs)
+    assert evidence == ["top.pdf"]  # only the dropped folder's own files, no deep crawl
+    assert res.note is not None and "No codebase markers found in 'Documents'" in res.note
+
+
+def test_documents_are_found_inside_candidates_but_not_in_unmarked_siblings(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    app = _make_app(ws / "app1")
+    (app / "docs").mkdir()
+    (app / "docs" / "spec.pdf").write_bytes(b"%PDF")
+    (ws / "misc").mkdir()
+    (ws / "misc" / "old.pdf").write_bytes(b"%PDF")
+
+    res = discover.suggest_from_folder(ws, project_name="app1")
+    names = {Path(s.path).name for s in res.suggestions if s.kind == "evidence"}
+
+    assert "spec.pdf" in names
+    assert "old.pdf" not in names
+    assert not any(Path(s.path).name == "misc" for s in res.suggestions)  # fallback only when no candidates
+
+
+def test_fallback_subfolder_list_is_capped_and_reports_overflow(tmp_path: Path) -> None:
+    root = tmp_path / "many"
+    for i in range(1, 8):
+        (root / f"folder-{i}").mkdir(parents=True)
+
+    res = discover.suggest_from_folder(root, project_name="x", cap=5)
+
+    assert len([s for s in res.suggestions if s.kind == "input"]) == 5
+    assert res.truncated == 2
+
+
+def _make_app(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "package.json").write_text("{}", encoding="utf-8")
+    return path
