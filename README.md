@@ -25,7 +25,7 @@ Downstream Projections (CV, GitHub, interview prep) [Planned]
 ```
 
 - **Engine / Projections / Adapters split:** Core logic (`src/knowpiler/core/`) has zero UI imports and returns structured `Result`/`Problem` objects; `src/knowpiler/cli/` is a thin Typer + InquirerPy + Rich wrapper.
-- **Evidence-first rule:** Preserve Level-2 engineering rationale (decisions, constraints, workflows) rather than raw README boilerplate; unsupported claims stay `[UNKNOWN]` and require human approval.
+- **Evidence-first rule:** Preserve Level-2 engineering rationale (decisions, constraints, workflows) rather than raw README boilerplate; unsupported claims stay `[UNKNOWN]` and require human approval (design rule; enforcement arrives with `normalize` and `rewrite`).
 - **Local-first storage:** Hidden `~/.knowpiler/` holds `config.toml` and `0600` `.env` credentials; visible `~/knowpiler-projects/` holds per-project manifests and outputs.
 
 ## Current Status (Built vs. In Development)
@@ -47,7 +47,7 @@ Downstream Projections (CV, GitHub, interview prep) [Planned]
 - **SSRF-safe conversion & scanned-PDF guard:** Binary documents (`.pdf`, `.docx`, `.pptx`) run only through `MarkItDown().convert_local()` (never remote-URI `.convert()` and never `[all]` to avoid ARM64/ffmpeg crashes), and outputs under 50 characters are flagged as failed conversions instead of silently passing blank scans.
 - **Base-URL poisoning protection:** Switching from a local OpenAI-compatible endpoint back to a cloud API key purges stale `OPENAI_BASE_URL` values and resets the active model.
 - **Disjoint multi-root discovery:** Inputs cannot nest inside each other; discovery stops descending once a codebase marker is found and enforces whole-token matching with a workspace cap.
-- **Permissive open-source baseline:** MIT-licensed dependencies only (avoiding AGPL PDF libraries); `memory_guide.md` logs real design decisions and bug catches chronologically.
+- **Licence hygiene:** no AGPL dependencies (an AGPL PDF library was rejected on licence grounds); `memory_guide.md` logs real design decisions and bug catches chronologically.
 
 ## Quick Start
 
