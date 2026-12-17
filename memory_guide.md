@@ -888,3 +888,19 @@ event protocol → Textual Shell v0 → `normalize`.
   1. Apply the fixes and run the real-terminal smoke test.
   2. Step 4a: `convert.py` guard for empty or scanned documents, and one shared list of convertible extensions.
   3. Step 4b: `normalize` slice 1 with `on_event` callbacks.
+
+## Log 17 — Step 4a (slice 0e): defensive convert.py and the single extension list (2026-11-14)
+
+- **Slice:** `core/convert.py` + `tests/test_convert.py`; `status.py` imports `CONVERTIBLE_EXTENSIONS` instead of keeping its own copy.
+- **Evidence:** `80 passed` (`pytest -q`). Real MarkItDown check on `~/Documents`: 8 sampled files, 3 converted (PAL-NRI 4,920 chars, Batch_13 7,504, C++ mini-project 21,896), 5 academic PDFs failed with "no extractable text (scanned or empty document)". `Web Dev Syllabus.pdf` converted (8,878 chars). A missing file was recorded as a failure, not a crash.
+- **Changed:**
+  - Text formats (`""`, `.md .txt .rst .adoc .org`) are read directly via `utf-8-sig`. That strips a BOM, reports invalid UTF-8 with its byte offset, rejects empty files, and accepts short real files like `# Hi`.
+  - `.pdf .docx .pptx` use a lazily imported `MarkItDown().convert_local()`. Output under `MIN_EXTRACTED_CHARS = 50` is a failed conversion. That rule applies only to this branch.
+  - `ConversionResult` gained `skipped` and `method`. An unsupported type such as `.png` is `skipped`, which differs from `failed`.
+  - `tests/test_convert.py` (10 tests) covers all of the above, plus a drift guard: every role in `ROLES` except diagram and other must accept only convertible types.
+- **Surprise:**
+  1. MarkItDown returns an empty string for scanned PDFs without raising, so the guard is needed.
+  2. 5 of 8 sampled PDFs were scans. Scans are common in real evidence, and failures must be shown to the user.
+- **Decisions:** Text is never routed through MarkItDown, so the evidence trail stays exact. `skipped` and `failed` are separate outcomes everywhere. `convert.py` owns the one extension list.
+- **Known limits:** No OCR (the Docling bake-off stays open). Passthrough assumes UTF-8. No file size cap. Images (role `diagram`) are skipped. The real MarkItDown success path is checked by hand, not in unit tests.
+- **Next:** Step 4b: `normalize` slice 1, documents only, with `on_event` callbacks and a run record.
