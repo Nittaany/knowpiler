@@ -12,3 +12,11 @@ __pycache__/
 .venv/
 .venv*/
 extras/
+
+# Local AI agent scratch files
+.superpower/
+.superpowers/
+.impeccable/
+.impeccable*
+docs/superpowers/
+.github/modernize/
